@@ -10,3 +10,5 @@ song.*
 *.webm
 *.mp3
 logs/
+# Respaldos locales del Project Plan
+PROJECT_PLAN.md.respaldo-*

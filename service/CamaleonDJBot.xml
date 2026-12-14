@@ -4,7 +4,7 @@
   <description>Discord Music Bot</description>
 
   <executable>E:\discord-music-bot-CamaleonDJ\venv\Scripts\python.exe</executable>
-  <arguments>listener.py</arguments>
+  <arguments>bot.py</arguments>
 
   <workingdirectory>E:\discord-music-bot-CamaleonDJ</workingdirectory>
 

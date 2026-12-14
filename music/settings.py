@@ -27,11 +27,10 @@ YTDLP_OPTIONS = {
     "socket_timeout": 15,
     "cache_dir": False,
     # Evita que FFmpeg descargue bloques fragmentados vacíos
-    "http_chunk_size": 1048576, 
-    # Fuerza a yt-dlp a simular clientes menos restrictivos (móviles/TV)
-    "extractor_args": {
-        "youtube": {
-            "player_client": ["android", "web", "tv"],
+    "http_chunk_size": 1048576,
+    "js_runtimes": {
+        "deno": {
+            "path": r"C:\Users\fervo\AppData\Local\Microsoft\WinGet\Packages\DenoLand.Deno_Microsoft.Winget.Source_8wekyb3d8bbwe\deno.exe",
         }
     },
 }

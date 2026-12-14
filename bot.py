@@ -3,7 +3,7 @@ import asyncio
 import discord
 import yt_dlp
 import logging
-import sys
+import tempfile
 from dotenv import load_dotenv
 from discord.ext import commands
 from urllib.parse import urlparse
@@ -12,6 +12,9 @@ from music.player import MusicPlayer
 from music.context import BotContext
 from music.services.music_services import MusicServices, MediaLoader
 from music.cogs.player_commands import PlayerCommands
+from music.cogs.queue_commands import QueueCommands
+from music.cogs.admin_commands import AdminCommands
+from music.cogs.play_commands import PlayCommands
 
 # =========================
 # CONFIG
@@ -23,6 +26,7 @@ intents = discord.Intents.default()
 intents.message_content = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
+ADMIN_USER_IDS = {385997044957052931}
 
 FFMPEG_PATH = os.getenv("FFMPEG_PATH", "ffmpeg")
 
@@ -667,6 +671,8 @@ async def update_queue_panel():
     except Exception:
         pass
 
+context.update_queue_panel = update_queue_panel
+
 async def play_next(ctx):
 
     vc = ctx.voice_client
@@ -746,7 +752,10 @@ async def play_next(ctx):
 
             continue
 
+        await asyncio.sleep(5)
+
         try:
+            ffmpeg_stderr = tempfile.TemporaryFile()
             ffmpeg_headers = ""
 
             for key, value in media.http_headers.items():
@@ -767,6 +776,7 @@ async def play_next(ctx):
                 media.stream_url,
                 executable=FFMPEG_PATH,
                 before_options=before_options,
+                stderr=ffmpeg_stderr,
                 **ffmpeg_options
             )
 
@@ -777,6 +787,8 @@ async def play_next(ctx):
 
         except Exception as e:
 
+            ffmpeg_stderr.close()
+
             logger.exception(
                 f"No se pudo crear FFmpegAudio: {e}"
             )
@@ -785,8 +797,42 @@ async def play_next(ctx):
 
         def after_playing(error):
 
-            if error:
+            try:
+                process = getattr(raw_audio, "_process", None)
+                returncode = process.poll() if process else None
 
+                ffmpeg_stderr.flush()
+                ffmpeg_stderr.seek(0)
+
+                stderr_output = (
+                    ffmpeg_stderr.read()
+                    .decode(errors="replace")
+                    .strip()
+                )
+
+                if stderr_output:
+                    logger.error(
+                        "FFmpeg stderr para '%s': %s",
+                        media.title,
+                        stderr_output,
+                    )
+
+                if returncode not in (0, None):
+                    logger.error(
+                        "FFmpeg terminó con código %s para '%s'.",
+                        returncode,
+                        media.title,
+                    )
+
+            except Exception:
+                logger.exception(
+                    "No se pudo obtener el diagnóstico de FFmpeg."
+                )
+
+            finally:
+                ffmpeg_stderr.close()
+
+            if error:
                 logger.error(
                     f"Error reproduciendo: {error}"
                 )
@@ -801,7 +847,6 @@ async def play_next(ctx):
                 if f.exception()
                 else None
             )
-
         try:
 
             vc.play(
@@ -810,6 +855,8 @@ async def play_next(ctx):
             )
 
         except Exception as e:
+
+            ffmpeg_stderr.close()
 
             logger.exception(
                 f"vc.play() falló: {e}"
@@ -853,9 +900,28 @@ async def on_ready():
             PlayerCommands(context)
         )
 
+        await bot.add_cog(
+            QueueCommands(context)
+        )
+
+        await bot.add_cog(
+            AdminCommands(context, ADMIN_USER_IDS)
+        )
+
+        await bot.add_cog(
+            PlayCommands(
+                handle_spotify,
+                handle_youtube_playlist,
+                handle_youtube_media,
+            )
+        )
+
         bot._cogs_loaded = True
 
         logger.info("✅ PlayerCommands cargado.")
+        logger.info("✅ QueueCommands cargado.")
+        logger.info("✅ AdminCommands cargado.")
+        logger.info("✅ PlayCommands cargado.")
 
 @bot.event
 async def on_voice_state_update(member, before, after):
@@ -892,204 +958,9 @@ async def on_voice_state_update(member, before, after):
 # COMANDOS
 # =========================
 
-@bot.command(name="play")
-async def play(ctx, *, search: str):   
-    
-    if not ctx.author.voice:
-        await ctx.send("❌ ¡Debes estar en un canal de voz para escuchar música!")
-        return
-
-    vc = ctx.voice_client
-    if not vc:
-        try:
-            vc = await ctx.author.voice.channel.connect()
-        except Exception as e:
-            await ctx.send(f"❌ No pude conectarme al canal de voz: {e}")
-            return
-
-    waiting_msg = await ctx.send("🔍 Analizando enlace o búsqueda...")
-    search = search.strip("<>").strip()
-
-    if "spotify.com" in search:
-        
-        await handle_spotify(
-            ctx,
-            vc,
-            waiting_msg,
-            search,
-        )
-
-        return
-
-    elif "list=" in search:
-        
-        await handle_youtube_playlist(
-            ctx,
-            vc,
-            waiting_msg,
-            search,
-        )
-
-        return
-
-    else:
-        await handle_youtube_media(
-            ctx,
-            vc,
-            waiting_msg,
-            search,
-        )
-        
-        return
-
-@bot.command(name="queue")
-async def queue_cmd(ctx):
-    """Muestra la cola completa."""
-    items = player.queue.as_list()
-    
-    if not items:
-        await ctx.send("La cola está vacía.")
-        return
-    
-    text = "\n".join(
-    [
-        f"`{i + 1}.` {s['title']}"
-        for i, s in enumerate(items[:15])
-    ]
-)
-
-    if len(items) > 15:
-        text += f"\n... y {len(items) - 15} más"
-    embed = discord.Embed(title="📜 Cola de reproducción", description=text, color=discord.Color.blue())
-    await ctx.send(embed=embed)
-
-@bot.command()
-async def shutdown(ctx):
-    await ctx.send("🔴 Apagando CamaleonDJ...")
-    logger.info("Apagado completo solicitado por el dueño.")
-    
-    if ctx.voice_client:
-        try: await ctx.voice_client.disconnect()
-        except Exception: pass
-        
-    with open("start.txt", "w") as f:
-        f.write("OFF")
-        
-    await bot.close()
-    sys.exit(0)
-
-@bot.command()
-async def restart(ctx):
-    await ctx.send("🔄 Reiniciando el servicio... Dame unos segundos.")
-    logger.info("Reinicio manual del servicio solicitado.")
-    
-    if ctx.voice_client:
-        try:
-            logger.info("Desconectando activamente del canal de voz antes del reinicio.")
-            await ctx.voice_client.disconnect(force=True)
-        except Exception as e:
-            logger.error(f"No se pudo desconectar el canal de voz en el reinicio: {e}")
-            
-    player.queue.clear()
-    player.cache.clear()
-    
-    with open("start.txt", "w") as f:
-        f.write("ON")
-        
-    await asyncio.sleep(3)   
-    await bot.close()
-    sys.exit(1)
-
-@bot.command()
-async def shuffle(ctx):
-
-    if player.queue.is_empty():
-        await ctx.send("❌ La cola está vacía.")
-        return
-
-    player.queue.shuffle()
-
-    await update_queue_panel()
-
-    await ctx.send("🔀 Cola mezclada.")
-
-@bot.command()
-async def remove(ctx, position: int):
-
-    if player.queue.is_empty():
-        await ctx.send("❌ La cola está vacía.")
-        return
-
-    position -= 1
-
-    song = player.queue.remove(position)
-
-    if song is None:
-        await ctx.send("❌ Esa posición no existe.")
-        return
-
-    await update_queue_panel()
-
-    await ctx.send(
-        f"🗑 Eliminada de la cola:\n**{song.title}**"
-    )
-
-@bot.command()
-async def move(
-    ctx,
-    origin: int,
-    destination: int,
-):
-
-    if player.queue.is_empty():
-        await ctx.send("❌ La cola está vacía.")
-        return
-
-    origin -= 1
-    destination -= 1
-
-    moved = player.queue.move(
-        origin,
-        destination,
-    )
-
-    if moved is None:
-        await ctx.send("❌ Posición inválida.")
-        return
-
-    await update_queue_panel()
-
-    await ctx.send(
-        f"📦 Canción movida a la posición {destination + 1}."
-    )
-
-@bot.command()
-async def jump(ctx, position: int):
-
-    if player.queue.is_empty():
-        await ctx.send("❌ La cola está vacía.")
-        return
-
-    result = player.queue.jump(position - 1)
-
-    if result is None:
-        await ctx.send("❌ Esa posición no existe.")
-        return
-
-    song, skipped = result
-
-    await update_queue_panel()
-
-    vc = ctx.voice_client
-
-    if vc and (vc.is_playing() or vc.is_paused()):
-        vc.stop()
-
-    await ctx.send(
-        f"⏩ Saltando a **{song.title}**"
-    )
-
-
 # =========================
 
 bot.run(os.getenv("DISCORD_TOKEN"))
+
+if context.restart_requested:
+    raise SystemExit(1)

@@ -30,4 +30,5 @@ spotipy==2.26.0
 typing_extensions==4.15.0
 urllib3==2.7.0
 yarl==1.23.0
-yt-dlp==2026.3.17
+yt-dlp[default]==2026.12.06
+yt-dlp-ejs==0.9.0
